@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Controle de entrada | Maria Cecília</title>
+<script src="https://unpkg.com/html5-qrcode"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eee8d8;color:#403b2e;font-family:Arial,sans-serif}
+main{max-width:520px;margin:35px auto;padding:25px;background:#fffaf0;border:1px solid #dfd0aa;border-radius:6px}
+h1{font-family:Georgia,serif;color:#a94b43;text-align:center;font-weight:normal}
+h2{color:#465536;font-family:Georgia,serif}
+.sub{text-align:center;color:#77715f;font-size:14px;line-height:1.6}
+label{display:block;margin:18px 0 7px;color:#465536;font-weight:bold;font-size:13px}
+input{width:100%;padding:13px;border:1px solid #d9cfb7;border-radius:4px;font-size:16px}
+button{width:100%;padding:14px;margin-top:14px;border:0;border-radius:4px;background:#667447;color:white;font-size:15px;font-weight:bold;cursor:pointer}
+button:disabled{opacity:.5}
+.secondary{background:#e9e3d1;color:#465536}
+#reader{width:100%;margin-top:20px}
+.result{padding:16px;margin-top:16px;border-radius:4px;text-align:center;font-weight:bold;line-height:1.6}
+.ok{background:#e9f0df;color:#3f603b}
+.bad{background:#f8e8e2;color:#963e37}
+.info{background:#f8f1df;color:#62583e}
+.hidden{display:none}
+.footer{text-align:center;color:#77715f;font-family:Georgia,serif;font-style:italic;font-size:13px;margin-top:22px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Maria Cecília</h1>
+  <p class="sub">Controle de entrada<br>17 de janeiro de 2027 · 15h</p>
+
+  <section id="login">
+    <h2>Acesso da equipe</h2>
+    <label for="pin">PIN administrativo</label>
+    <input id="pin" type="password" inputmode="numeric" placeholder="Digite seu PIN">
+    <button onclick="enter()">Acessar leitor</button>
+    <div id="loginResult"></div>
+  </section>
+
+  <section id="scannerArea" class="hidden">
+    <h2>Leitor de QR Code</h2>
+    <p class="sub">Aponte a câmera para o QR Code do ingresso.</p>
+    <button id="startBtn" onclick="startScanner()">Ativar câmera</button>
+    <button class="secondary" onclick="stopScanner()">Desativar câmera</button>
+    <div id="reader"></div>
+    <div id="result"></div>
+  </section>
+
+  <p class="footer">Um dia encantado para celebrar.</p>
+</main>
+
+<iframe name="postFrame" class="hidden"></iframe>
+
+<script>
+const APP_URL = "https://script.google.com/macros/s/AKfycbwbEmQShUQqM0L6vr5xq81dMnAJCtTwFmkxCTbn07QUNRqEQya1u7hPdiKtj_Fja9EZ/exec";
+
+let adminPin = "";
+let scanner = null;
+let busy = false;
+
+function showResult(message, type, target="result") {
+  const el = document.getElementById(target);
+  el.className = "result " + type;
+  el.textContent = message;
+}
+
+function enter() {
+  const pin = document.getElementById("pin").value.trim();
+  if (!pin) {
+    showResult("Digite o PIN administrativo.", "bad", "loginResult");
+    return;
+  }
+
+  adminPin = pin;
+  document.getElementById("login").classList.add("hidden");
+  document.getElementById("scannerArea").classList.remove("hidden");
+}
+
+function extractToken(decoded) {
+  try {
+    const url = new URL(decoded);
+    return url.searchParams.get("ticket") || "";
+  } catch(e) {
+    return "";
+  }
+}
+
+async function startScanner() {
+  if (!window.Html5Qrcode) {
+    showResult("Não foi possível carregar o leitor. Verifique sua conexão.", "bad");
+    return;
+  }
+
+  if (scanner) return;
+
+  scanner = new Html5Qrcode("reader");
+  document.getElementById("startBtn").disabled = true;
+
+  try {
+    await scanner.start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox: { width: 230, height: 230 } },
+      onScan,
+      () => {}
+    );
+  } catch(e) {
+    scanner = null;
+    document.getElementById("startBtn").disabled = false;
+    showResult("Não foi possível iniciar a câmera. Verifique a permissão do navegador e tente novamente.", "bad");
+  }
+}
+
+async function stopScanner() {
+  if (scanner) {
+    try { await scanner.stop(); } catch(e) {}
+    try { scanner.clear(); } catch(e) {}
+    scanner = null;
+  }
+  document.getElementById("startBtn").disabled = false;
+}
+
+async function onScan(decoded) {
+  if (busy) return;
+  busy = true;
+
+  const token = extractToken(decoded);
+  if (!token) {
+    showResult("QR Code não reconhecido.", "bad");
+    setTimeout(() => { busy = false; }, 2000);
+    return;
+  }
+
+  try {
+    await scanner.pause(true);
+    showResult("Validando ingresso...", "info");
+    await sendCheckin(token);
+  } catch(e) {
+    showResult("Erro na comunicação. Verifique a conexão e tente novamente.", "bad");
+    setTimeout(resumeScanner, 3000);
+  }
+}
+
+function sendCheckin(ticketToken) {
+  return new Promise((resolve, reject) => {
+    const requestId = crypto.randomUUID();
+    const form = document.createElement("form");
+
+    form.method = "POST";
+    form.action = APP_URL;
+    form.target = "postFrame";
+    form.enctype = "application/x-www-form-urlencoded";
+
+    const fields = {
+      action: "checkin",
+      requestId: requestId,
+      pin: adminPin,
+      ticketToken: ticketToken
+    };
+
+    Object.entries(fields).forEach(([name, value]) => {
+      const input = document.createElement("input");
+      input.type = "hidden";
+      input.name = name;
+      input.value = value;
+      form.appendChild(input);
+    });
+
+    document.body.appendChild(form);
+    form.submit();
+    form.remove();
+
+    let attempts = 0;
+    let finished = false;
+
+    function poll() {
+      if (finished) return;
+
+      attempts++;
+      const callback = "scanCallback" + requestId.replace(/-/g, "");
+      const script = document.createElement("script");
+
+      window[callback] = function(data) {
+        script.remove();
+        delete window[callback];
+
+        if (data.status === "PENDING") {
+          if (attempts < 20) {
+            setTimeout(poll, 1000);
+          } else {
+            finished = true;
+            reject(new Error("Tempo esgotado."));
+          }
+          return;
+        }
+
+        finished = true;
+        resolve(data);
+      };
+
+      script.onerror = function() {
+        script.remove();
+        delete window[callback];
+
+        if (attempts < 20) {
+          setTimeout(poll, 1000);
+        } else {
+          finished = true;
+          reject(new Error("Falha na comunicação."));
+        }
+      };
+
+      script.src = APP_URL
+        + "?api=scanResult"
+        + "&requestId=" + encodeURIComponent(requestId)
+        + "&callback=" + encodeURIComponent(callback)
+        + "&_=" + Date.now();
+
+      document.body.appendChild(script);
+    }
+
+    setTimeout(poll, 1000);
+  }).then(result => {
+    if (result.status === "OK") {
+      showResult("ENTRADA LIBERADA\n" + result.name, "ok");
+    } else if (result.status === "USED") {
+      showResult("ATENÇÃO: INGRESSO JÁ UTILIZADO\n" + result.name, "bad");
+    } else if (result.status === "INVALID") {
+      showResult("INGRESSO INVÁLIDO OU CANCELADO.", "bad");
+    } else {
+      showResult(result.message || "Não foi possível validar o ingresso.", "bad");
+    }
+
+    setTimeout(resumeScanner, 3000);
+  });
+}
+
+async function resumeScanner() {
+  if (scanner) {
+    try { await scanner.resume(); } catch(e) {}
+  }
+  busy = false;
+}
+
+</script>
+</body>
+</html>
