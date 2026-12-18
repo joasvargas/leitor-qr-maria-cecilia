@@ -66,17 +66,39 @@ function showResult(message, type, target="result") {
   el.textContent = message;
 }
 
-function enter() {
+
+async function enter() {
   const pin = document.getElementById("pin").value.trim();
+
   if (!pin) {
     showResult("Digite o PIN administrativo.", "bad", "loginResult");
     return;
   }
 
-  adminPin = pin;
-  document.getElementById("login").classList.add("hidden");
-  document.getElementById("scannerArea").classList.remove("hidden");
+  const button = document.querySelector("#login button");
+  button.disabled = true;
+  button.textContent = "Validando PIN...";
+
+  try {
+    const result = await sendLogin(pin);
+
+    if (result.status !== "AUTH_OK") {
+      throw new Error(result.message || "PIN incorreto.");
+    }
+
+    adminPin = pin;
+    document.getElementById("login").classList.add("hidden");
+    document.getElementById("scannerArea").classList.remove("hidden");
+
+  } catch (error) {
+    showResult(error.message || "Não foi possível validar o PIN.", "bad", "loginResult");
+
+  } finally {
+    button.disabled = false;
+    button.textContent = "Acessar leitor";
+  }
 }
+
 
 function extractToken(decoded) {
   try {
@@ -142,6 +164,88 @@ async function onScan(decoded) {
   }
 }
 
+function sendLogin(pin) {
+  return new Promise((resolve, reject) => {
+    const requestId = crypto.randomUUID();
+    const form = document.createElement("form");
+
+    form.method = "POST";
+    form.action = APP_URL;
+    form.target = "postFrame";
+    form.enctype = "application/x-www-form-urlencoded";
+
+    const fields = {
+      action: "login",
+      requestId: requestId,
+      pin: pin
+    };
+
+    Object.entries(fields).forEach(([name, value]) => {
+      const input = document.createElement("input");
+      input.type = "hidden";
+      input.name = name;
+      input.value = value;
+      form.appendChild(input);
+    });
+
+    document.body.appendChild(form);
+    form.submit();
+    form.remove();
+
+    let attempts = 0;
+    let finished = false;
+
+    function poll() {
+      if (finished) return;
+
+      attempts++;
+      const callback = "loginCallback" + requestId.replace(/-/g, "");
+      const script = document.createElement("script");
+
+      window[callback] = function(data) {
+        script.remove();
+        delete window[callback];
+
+        if (data.status === "PENDING") {
+          if (attempts < 20) {
+            setTimeout(poll, 1000);
+          } else {
+            finished = true;
+            reject(new Error("Tempo esgotado na validação do PIN."));
+          }
+          return;
+        }
+
+        finished = true;
+        resolve(data);
+      };
+
+      script.onerror = function() {
+        script.remove();
+        delete window[callback];
+
+        if (attempts < 20) {
+          setTimeout(poll, 1000);
+        } else {
+          finished = true;
+          reject(new Error("Falha na comunicação com o servidor."));
+        }
+      };
+
+      script.src = APP_URL
+        + "?api=scanResult"
+        + "&requestId=" + encodeURIComponent(requestId)
+        + "&callback=" + encodeURIComponent(callback)
+        + "&_=" + Date.now();
+
+      document.body.appendChild(script);
+    }
+
+    setTimeout(poll, 1000);
+  });
+}
+
+  
 function sendCheckin(ticketToken) {
   return new Promise((resolve, reject) => {
     const requestId = crypto.randomUUID();
